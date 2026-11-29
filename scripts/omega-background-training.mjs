@@ -7,7 +7,8 @@ const ADMIN_TOKEN = process.env.OMEGA_ADMIN_TOKEN;
 if (!ADMIN_TOKEN) throw new Error("Missing OMEGA_ADMIN_TOKEN GitHub Actions secret.");
 
 async function verifyCloudAdminSecret() {
-  const response = await fetch(`${SITE.replace(/\\/$/, "")}/api/omega-cloud?scope=admin`, {
+  const baseUrl = SITE.endsWith("/") ? SITE.slice(0, -1) : SITE;
+  const response = await fetch(`${baseUrl}/api/omega-cloud?scope=admin`, {
     headers: { "x-omega-admin-token": ADMIN_TOKEN, Accept: "application/json" },
     cache: "no-store",
   });
