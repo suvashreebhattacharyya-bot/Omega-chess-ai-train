@@ -2,7 +2,7 @@ import { chromium } from "playwright";
 import { mkdir } from "node:fs/promises";
 
 const SITE = process.env.OMEGA_SITE_URL || "https://omega-chess-ai.higgsfield.app";
-const TRAINING_URL = new URL("/training", SITE).toString();
+const TRAINING_URL = SITE;
 const ADMIN_TOKEN = process.env.OMEGA_ADMIN_TOKEN;
 if (!ADMIN_TOKEN) throw new Error("Missing OMEGA_ADMIN_TOKEN GitHub Actions secret.");
 const MAX_SESSION_MS = 330 * 60 * 1000;
@@ -40,7 +40,7 @@ async function waitForArena(page, navigate = false) {
   const arena = page.locator(".omega-arena");
   await arena.waitFor({ state: "visible", timeout: 120_000 });
   await acceptDisclosure(page);
-  await page.getByText(/Connected to the single shared OMEGA cloud/).first().waitFor({ timeout: 120_000 });
+  await page.getByText(/Connected to the single shared OMEGA cloud/).first().waitFor({ timeout: 45_000 }).catch(async () => {\n    const cloudStatus = await page.locator("body").innerText().catch(() => "");\n    throw new Error(`Cloud connection did not become ready on the main arena page. Visible page text: ${cloudStatus.slice(0, 1800)}`);\n  });
   const adminForm = page.locator(".omega-admin-login");
   if (await adminForm.isVisible().catch(() => false)) {
     console.log("[OMEGA] Unlocking the private training console with the repository secret.");
