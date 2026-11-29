@@ -40,8 +40,8 @@ async function waitForArena(page, navigate = false) {
   const arena = page.locator(".omega-arena");
   await arena.waitFor({ state: "visible", timeout: 120_000 });
   await acceptDisclosure(page);
-  await page.getByText(/Connected to the single shared OMEGA cloud/).first().waitFor({ timeout: 45_000 }).catch(async () => { const cloudStatus = await page.locator("body").innerText().catch(() => ""); throw new Error(`Cloud connection did not become ready. Visible text: ${cloudStatus.slice(0, 1800)}`); });
-  const adminForm = page.locator(".omega-admin-login");
+  await page.getByText(/Connected to OMEGA Cloud/).first().waitFor({ timeout: 45_000 }).catch(async () => { const cloudStatus = await page.locator("body").innerText().catch(() => ""); throw new Error(`Cloud connection did not become ready. Visible text: ${cloudStatus.slice(0, 1800)}`); });
+  const adminForm = arena.locator(".omega-admin-login");
   if (await adminForm.isVisible().catch(() => false)) {
     console.log("[OMEGA] Unlocking the private training console with the repository secret.");
     await adminForm.locator("input[type=password]").fill(ADMIN_TOKEN);
