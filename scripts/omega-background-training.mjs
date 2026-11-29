@@ -2,7 +2,7 @@ import { chromium } from "playwright";
 import { mkdir } from "node:fs/promises";
 
 const SITE = process.env.OMEGA_SITE_URL || "https://omega-chess-ai.higgsfield.app";
-const TRAINING_URL = `${SITE.replace(/\\/$/, "")}/training`;
+const TRAINING_URL = `${SITE.replace(/\/$/, "")}/training`;
 const ADMIN_TOKEN = process.env.OMEGA_ADMIN_TOKEN;
 if (!ADMIN_TOKEN) throw new Error("Missing OMEGA_ADMIN_TOKEN GitHub Actions secret.");
 const MAX_SESSION_MS = 330 * 60 * 1000;
