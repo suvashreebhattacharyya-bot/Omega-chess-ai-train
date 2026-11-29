@@ -2,7 +2,7 @@ import { chromium } from "playwright";
 import { mkdir } from "node:fs/promises";
 
 const SITE = process.env.OMEGA_SITE_URL || "https://omega-chess-ai.higgsfield.app";
-const TRAINING_URL = SITE;
+const TRAINING_URL = `${SITE.replace(/\\/$/, "")}/training`;
 const ADMIN_TOKEN = process.env.OMEGA_ADMIN_TOKEN;
 if (!ADMIN_TOKEN) throw new Error("Missing OMEGA_ADMIN_TOKEN GitHub Actions secret.");
 const MAX_SESSION_MS = 330 * 60 * 1000;
@@ -46,7 +46,23 @@ async function waitForArena(page, navigate = false) {
     console.log("[OMEGA] Unlocking the private training console with the repository secret.");
     await adminForm.locator("input[type=password]").fill(ADMIN_TOKEN);
     await adminForm.getByRole("button", { name: "Unlock private console" }).click();
-    await page.getByRole("button", { name: "Start / Resume" }).waitFor({ state: "visible", timeout: 60_000 });
+    const startButton = arena.getByRole("button", { name: "Start / Resume" });
+    const loginMessage = adminForm.locator('[role="status"]');
+    // Wait for the actual auth transition, not just for a button that may
+    // never appear. A rejected token stays in the form and must fail loudly.
+    const transition = await Promise.race([
+      adminForm.waitFor({ state: "hidden", timeout: 45_000 }).then(() => "unlocked").catch(() => "timeout"),
+      loginMessage.waitFor({ state: "visible", timeout: 45_000 }).then(() => "message").catch(() => "timeout"),
+    ]);
+    if (transition === "message" && await adminForm.isVisible().catch(() => false)) {
+      const message = (await loginMessage.innerText().catch(() => "")).trim();
+      if (message) throw new Error(`OMEGA Cloud rejected the training admin sign-in: ${message}`);
+    }
+    if (await adminForm.isVisible().catch(() => false)) {
+      const message = (await loginMessage.innerText().catch(() => "")).trim();
+      throw new Error(`Private training console did not unlock. ${message || "The sign-in form remained visible after 45 seconds."}`);
+    }
+    await startButton.waitFor({ state: "visible", timeout: 45_000 });
   }
   return {
     arena,
