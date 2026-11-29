@@ -5,6 +5,23 @@ const SITE = process.env.OMEGA_SITE_URL || "https://omega-chess-ai.higgsfield.ap
 const TRAINING_URL = `${SITE.replace(/\/$/, "")}/training`;
 const ADMIN_TOKEN = process.env.OMEGA_ADMIN_TOKEN;
 if (!ADMIN_TOKEN) throw new Error("Missing OMEGA_ADMIN_TOKEN GitHub Actions secret.");
+
+async function verifyCloudAdminSecret() {
+  const response = await fetch(`${SITE.replace(/\\/$/, "")}/api/omega-cloud?scope=admin`, {
+    headers: { "x-omega-admin-token": ADMIN_TOKEN, Accept: "application/json" },
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error(`OMEGA Cloud admin preflight returned HTTP ${response.status}.`);
+  const result = await response.json();
+  if (result.secretConfigured !== true) {
+    throw new Error("OMEGA Cloud has no OMEGA_ADMIN_TOKEN configured in Higgsfield website settings. Add the same secret value used by GitHub Actions, then redeploy the website.");
+  }
+  if (result.isOwner !== true) {
+    throw new Error("The GitHub Actions OMEGA_ADMIN_TOKEN does not match the OMEGA Cloud website secret. Set the exact same value in both places, then rerun training.");
+  }
+  console.log("[OMEGA] GitHub Actions secret matches the deployed OMEGA Cloud admin secret.");
+}
+
 const MAX_SESSION_MS = 330 * 60 * 1000;
 const POLL_MS = 60_000;
 // One OMEGA training search can retry once at a 10-minute timeout. Allow a
@@ -109,6 +126,7 @@ async function waitForLeaseAndResume(ui, page, deadline) {
 }
 
 async function main() {
+  await verifyCloudAdminSecret();
   const browser = await chromium.launch({
     headless: true,
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
