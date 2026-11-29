@@ -131,8 +131,7 @@ ${status}`;
         lastActivityAt = Date.now();
       }
 
-      console.log(`[OMEGA] ${new Date().toISOString()} | ${stats.replaceAll("
-", " | ")} | ${status}`);
+      console.log(`[OMEGA] ${new Date().toISOString()} | ${stats.replaceAll("\n", " | ")} | ${status}`);
 
       if (progress.includes("10,000/10,000") || status.includes("Training complete")) {
         console.log("[OMEGA] The shared training target has been reached.");
