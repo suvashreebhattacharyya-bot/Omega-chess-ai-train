@@ -2,6 +2,9 @@ import { chromium } from "playwright";
 import { mkdir } from "node:fs/promises";
 
 const SITE = process.env.OMEGA_SITE_URL || "https://omega-chess-ai.higgsfield.app";
+const TRAINING_URL = new URL("/training", SITE).toString();
+const ADMIN_TOKEN = process.env.OMEGA_ADMIN_TOKEN;
+if (!ADMIN_TOKEN) throw new Error("Missing OMEGA_ADMIN_TOKEN GitHub Actions secret.");
 const MAX_SESSION_MS = 330 * 60 * 1000;
 const POLL_MS = 60_000;
 // One OMEGA training search can retry once at a 10-minute timeout. Allow a
@@ -29,7 +32,7 @@ async function acceptDisclosure(page) {
 
 async function waitForArena(page, navigate = false) {
   const response = navigate
-    ? await page.goto(SITE, { waitUntil: "domcontentloaded", timeout: 120_000 })
+    ? await page.goto(TRAINING_URL, { waitUntil: "domcontentloaded", timeout: 120_000 })
     : await page.reload({ waitUntil: "domcontentloaded", timeout: 120_000 });
   if (!response || response.status() >= 400) {
     throw new Error(`OMEGA website returned HTTP ${response?.status() ?? "no response"}`);
@@ -38,6 +41,13 @@ async function waitForArena(page, navigate = false) {
   await arena.waitFor({ state: "visible", timeout: 120_000 });
   await acceptDisclosure(page);
   await page.getByText(/Connected to the single shared OMEGA cloud/).first().waitFor({ timeout: 120_000 });
+  const adminForm = page.locator(".omega-admin-login");
+  if (await adminForm.isVisible().catch(() => false)) {
+    console.log("[OMEGA] Unlocking the private training console with the repository secret.");
+    await adminForm.locator("input[type=password]").fill(ADMIN_TOKEN);
+    await adminForm.getByRole("button", { name: "Unlock private console" }).click();
+    await page.getByRole("button", { name: "Start / Resume" }).waitFor({ state: "visible", timeout: 60_000 });
+  }
   return {
     arena,
     start: arena.getByRole("button", { name: "Start / Resume" }),
