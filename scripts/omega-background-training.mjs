@@ -3,26 +3,35 @@ import { mkdir } from "node:fs/promises";
 
 const SITE = process.env.OMEGA_SITE_URL || "https://omega-chess-ai.higgsfield.app";
 const TRAINING_URL = `${SITE.replace(/\/$/, "")}/training`;
-const ADMIN_TOKEN = process.env.OMEGA_ADMIN_TOKEN;
-if (!ADMIN_TOKEN) throw new Error("Missing OMEGA_ADMIN_TOKEN GitHub Actions secret.");
+const OIDC_REQUEST_URL = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+const OIDC_REQUEST_TOKEN = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+const OIDC_AUDIENCE = "omega-training-worker";
+if (!OIDC_REQUEST_URL || !OIDC_REQUEST_TOKEN) throw new Error("GitHub Actions OIDC is unavailable; workflow requires id-token: write.");
+let cachedOidcToken = null;
+let cachedOidcExpiry = 0;
 
-async function verifyCloudAdminSecret() {
-  const baseUrl = SITE.endsWith("/") ? SITE.slice(0, -1) : SITE;
-  const response = await fetch(`${baseUrl}/api/omega-cloud?scope=admin`, {
-    headers: { "x-omega-admin-token": ADMIN_TOKEN, Accept: "application/json" },
+async function getWorkerToken() {
+  if (cachedOidcToken && cachedOidcExpiry > Date.now() + 60_000) return cachedOidcToken;
+  const separator = OIDC_REQUEST_URL.includes("?") ? "&" : "?";
+  const response = await fetch(OIDC_REQUEST_URL + separator + "audience=" + encodeURIComponent(OIDC_AUDIENCE), {
+    headers: { Authorization: "Bearer " + OIDC_REQUEST_TOKEN, Accept: "application/json" },
     cache: "no-store",
   });
-  if (!response.ok) throw new Error(`OMEGA Cloud admin preflight returned HTTP ${response.status}.`);
-  const result = await response.json();
-  if (result.secretConfigured !== true) {
-    throw new Error("OMEGA Cloud has no OMEGA_ADMIN_TOKEN configured in Higgsfield website settings. Add the same secret value used by GitHub Actions, then redeploy the website.");
-  }
-  if (result.isOwner !== true) {
-    throw new Error("The GitHub Actions OMEGA_ADMIN_TOKEN does not match the OMEGA Cloud website secret. Set the exact same value in both places, then rerun training.");
-  }
-  console.log("[OMEGA] GitHub Actions secret matches the deployed OMEGA Cloud admin secret.");
+  if (!response.ok) throw new Error("GitHub OIDC token request failed (" + response.status + ").");
+  const data = await response.json();
+  if (typeof data.value !== "string") throw new Error("GitHub OIDC response did not contain a token.");
+  const claims = JSON.parse(Buffer.from(data.value.split(".")[1], "base64url").toString("utf8"));
+  if (claims.aud !== OIDC_AUDIENCE || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now()) throw new Error("GitHub OIDC token claims are invalid or expired.");
+  cachedOidcToken = data.value;
+  cachedOidcExpiry = claims.exp * 1000;
+  return cachedOidcToken;
 }
 
+async function installWorkerToken(page) {
+  const token = await getWorkerToken();
+  await page.evaluate((value) => window.dispatchEvent(new CustomEvent("omega-worker-oidc-token", { detail: value })), token);
+  console.log("[OMEGA] Refreshed short-lived GitHub OIDC worker credential.");
+}
 const MAX_SESSION_MS = 330 * 60 * 1000;
 const POLL_MS = 60_000;
 // One OMEGA training search can retry once at a 10-minute timeout. Allow a
@@ -59,10 +68,11 @@ async function waitForArena(page, navigate = false) {
   await arena.waitFor({ state: "visible", timeout: 120_000 });
   await acceptDisclosure(page);
   await page.getByText(/Connected to OMEGA Cloud/).first().waitFor({ timeout: 45_000 }).catch(async () => { const cloudStatus = await page.locator("body").innerText().catch(() => ""); throw new Error(`Cloud connection did not become ready. Visible text: ${cloudStatus.slice(0, 1800)}`); });
+  await installWorkerToken(page);
   const adminForm = arena.locator(".omega-admin-login");
   if (await adminForm.isVisible().catch(() => false)) {
-    console.log("[OMEGA] Unlocking the private training console with the repository secret.");
-    await adminForm.locator("input[type=password]").fill(ADMIN_TOKEN);
+    console.log("[OMEGA] Unlocking the private training console with the verified GitHub Actions identity.");
+    await adminForm.locator("input[type=password]").fill(await getWorkerToken());
     await adminForm.getByRole("button", { name: "Unlock private console" }).click();
     const startButton = arena.getByRole("button", { name: "Start / Resume" });
     const loginMessage = adminForm.locator('[role="status"]');
@@ -127,7 +137,6 @@ async function waitForLeaseAndResume(ui, page, deadline) {
 }
 
 async function main() {
-  await verifyCloudAdminSecret();
   const browser = await chromium.launch({
     headless: true,
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
@@ -154,8 +163,13 @@ async function main() {
     let lastSignal = "";
     let lastActivityAt = Date.now();
     let started = false;
+    let lastOidcRefreshAt = Date.now();
 
     while (Date.now() < deadline - 60_000) {
+      if (Date.now() - lastOidcRefreshAt >= 180_000) {
+        await installWorkerToken(page);
+        lastOidcRefreshAt = Date.now();
+      }
       const status = await ui.status.innerText().catch(() => "status unavailable");
       const progress = await ui.progress.innerText().catch(() => "");
       const stats = await ui.stats.innerText().catch(() => "stats unavailable");
