@@ -21,6 +21,7 @@ async function getWorkerToken() {
   const data = await response.json();
   if (typeof data.value !== "string") throw new Error("GitHub OIDC response did not contain a token.");
   const claims = JSON.parse(Buffer.from(data.value.split(".")[1], "base64url").toString("utf8"));
+  console.log("[OMEGA] OIDC identity claims:", JSON.stringify({ iss: claims.iss, aud: claims.aud, sub: claims.sub, repository: claims.repository, repository_id: claims.repository_id, ref: claims.ref, workflow_ref: claims.workflow_ref, iat: claims.iat, exp: claims.exp }));
   if (claims.aud !== OIDC_AUDIENCE || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now()) throw new Error("GitHub OIDC token claims are invalid or expired.");
   cachedOidcToken = data.value;
   cachedOidcExpiry = claims.exp * 1000;
