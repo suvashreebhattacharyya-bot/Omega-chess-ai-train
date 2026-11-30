@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 # Only one cloud training browser may run at a time.
 concurrency:
@@ -36,14 +37,8 @@ jobs:
           npm install --no-save playwright
           npx playwright install --with-deps chromium
 
-      - name: Verify the OMEGA Cloud admin secret
-        env:
-          OMEGA_ADMIN_TOKEN: ${{ secrets.OMEGA_ADMIN_TOKEN }}
-        run: test -n "$OMEGA_ADMIN_TOKEN"
-
       - name: Start or resume OMEGA training
         env:
-          OMEGA_ADMIN_TOKEN: ${{ secrets.OMEGA_ADMIN_TOKEN }}
           OMEGA_SITE_URL: https://omega-chess-ai.higgsfield.app
         run: node scripts/omega-background-training.mjs
 
