@@ -33,7 +33,7 @@ async function installWorkerToken(page) {
   await page.evaluate((value) => window.dispatchEvent(new CustomEvent("omega-worker-oidc-token", { detail: value })), token);
   console.log("[OMEGA] Refreshed short-lived GitHub OIDC worker credential.");
 }
-const MAX_SESSION_MS = 330 * 60 * 1000;
+const MAX_SESSION_MS = 270 * 60 * 1000;
 const POLL_MS = 60_000;
 // One OMEGA training search can retry once at a 10-minute timeout. Allow a
 // little more than both attempts before declaring the browser session stalled.
@@ -255,7 +255,7 @@ ${status}`;
       await page.waitForTimeout(RECOVERY_WAIT_MS);
     }
 
-    // Keep a 20-minute margin before the GitHub job timeout. Request a safe
+    // Keep a 30-minute margin before the GitHub job timeout. Request a safe
     // pause, but never mark the run failed if the final game needs longer:
     // closing the browser stops heartbeats and the 90-second lease expires.
     if (await ui.pause.isVisible().catch(() => false)) {
