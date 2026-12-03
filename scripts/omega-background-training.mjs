@@ -20,9 +20,31 @@ async function getWorkerToken() {
   if (!response.ok) throw new Error("GitHub OIDC token request failed (" + response.status + ").");
   const data = await response.json();
   if (typeof data.value !== "string") throw new Error("GitHub OIDC response did not contain a token.");
-  const claims = JSON.parse(Buffer.from(data.value.split(".")[1], "base64url").toString("utf8"));
-  console.log("[OMEGA] OIDC identity claims:", JSON.stringify({ iss: claims.iss, aud: claims.aud, sub: claims.sub, repository: claims.repository, repository_id: claims.repository_id, ref: claims.ref, workflow_ref: claims.workflow_ref, iat: claims.iat, exp: claims.exp }));
-  if (claims.aud !== OIDC_AUDIENCE || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now()) throw new Error("GitHub OIDC token claims are invalid or expired.");
+  const parts = data.value.split(".");
+  if (parts.length !== 3) throw new Error("GitHub OIDC response was not a JWT.");
+  let claims;
+  try {
+    claims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+  } catch {
+    throw new Error("GitHub OIDC token payload could not be decoded.");
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const expectedWorkflow = "suvashreebhattacharyya-bot/Omega-chess-ai-train/.github/workflows/omega-background-training.yml@refs/heads/main";
+  const allowedEvents = new Set(["schedule", "workflow_dispatch", "push"]);
+  const validIdentity =
+    claims.iss === "https://token.actions.githubusercontent.com" &&
+    claims.aud === OIDC_AUDIENCE &&
+    claims.repository === "suvashreebhattacharyya-bot/Omega-chess-ai-train" &&
+    String(claims.repository_id) === "1460783878" &&
+    claims.ref === "refs/heads/main" &&
+    claims.workflow_ref === expectedWorkflow &&
+    allowedEvents.has(claims.event_name) &&
+    Number.isFinite(claims.iat) && claims.iat <= now + 60 &&
+    Number.isFinite(claims.exp) && claims.exp > now + 30 &&
+    (!Number.isFinite(claims.nbf) || claims.nbf <= now + 60);
+  if (!validIdentity) {
+    throw new Error("GitHub OIDC identity rejected: issuer, audience, repository, branch, workflow, event, or token lifetime did not match the OMEGA training trust policy.");
+  }
   cachedOidcToken = data.value;
   cachedOidcExpiry = claims.exp * 1000;
   return cachedOidcToken;
