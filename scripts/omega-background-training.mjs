@@ -9,6 +9,7 @@ const OIDC_AUDIENCE = "omega-training-worker";
 if (!OIDC_REQUEST_URL || !OIDC_REQUEST_TOKEN) throw new Error("GitHub Actions OIDC is unavailable; workflow requires id-token: write.");
 let cachedOidcToken = null;
 let cachedOidcExpiry = 0;
+let activeWorkerToken = null;
 
 async function getWorkerToken() {
   if (cachedOidcToken && cachedOidcExpiry > Date.now() + 60_000) return cachedOidcToken;
@@ -50,10 +51,9 @@ async function getWorkerToken() {
   return cachedOidcToken;
 }
 
-async function installWorkerToken(page) {
-  const token = await getWorkerToken();
-  await page.evaluate((value) => window.dispatchEvent(new CustomEvent("omega-worker-oidc-token", { detail: value })), token);
-  console.log("[OMEGA] Refreshed short-lived GitHub OIDC worker credential.");
+async function installWorkerToken() {
+  activeWorkerToken = await getWorkerToken();
+  console.log("[OMEGA] Refreshed short-lived GitHub OIDC worker credential in the Node controller.");
 }
 const MAX_SESSION_MS = 270 * 60 * 1000;
 const POLL_MS = 60_000;
@@ -91,30 +91,17 @@ async function waitForArena(page, navigate = false) {
   await arena.waitFor({ state: "visible", timeout: 120_000 });
   await acceptDisclosure(page);
   await page.getByText(/Connected to OMEGA Cloud/).first().waitFor({ timeout: 45_000 }).catch(async () => { const cloudStatus = await page.locator("body").innerText().catch(() => ""); throw new Error(`Cloud connection did not become ready. Visible text: ${cloudStatus.slice(0, 1800)}`); });
-  await installWorkerToken(page);
+  await installWorkerToken();
   const adminForm = arena.locator(".omega-admin-login");
   if (await adminForm.isVisible().catch(() => false)) {
-    console.log("[OMEGA] Unlocking the private training console with the verified GitHub Actions identity.");
-    await adminForm.locator("input[type=password]").fill(await getWorkerToken());
-    await adminForm.getByRole("button", { name: "Unlock private console" }).click();
-    const startButton = arena.getByRole("button", { name: "Start / Resume" });
-    const loginMessage = adminForm.locator('[role="status"]');
-    // Wait for the actual auth transition, not just for a button that may
-    // never appear. A rejected token stays in the form and must fail loudly.
-    const transition = await Promise.race([
-      adminForm.waitFor({ state: "hidden", timeout: 45_000 }).then(() => "unlocked").catch(() => "timeout"),
-      loginMessage.waitFor({ state: "visible", timeout: 45_000 }).then(() => "message").catch(() => "timeout"),
-    ]);
-    if (transition === "message" && await adminForm.isVisible().catch(() => false)) {
-      const message = (await loginMessage.innerText().catch(() => "")).trim();
-      if (message) throw new Error(`OMEGA Cloud rejected the training admin sign-in: ${message}`);
-    }
+    console.log("[OMEGA] Waiting for the backend-verified GitHub worker identity to unlock the private console.");
+    await adminForm.waitFor({ state: "hidden", timeout: 45_000 }).catch(() => {});
     if (await adminForm.isVisible().catch(() => false)) {
-      const message = (await loginMessage.innerText().catch(() => "")).trim();
-      throw new Error(`Private training console did not unlock. ${message || "The sign-in form remained visible after 45 seconds."}`);
+      const message = (await adminForm.locator('[role="status"]').innerText().catch(() => "")).trim();
+      throw new Error(`Private training console did not accept the verified worker identity. ${message || "The administrator sign-in form remained visible after 45 seconds."}`);
     }
-    await startButton.waitFor({ state: "visible", timeout: 45_000 });
   }
+  await arena.getByRole("button", { name: "Start / Resume" }).waitFor({ state: "visible", timeout: 45_000 });
   return {
     arena,
     start: arena.getByRole("button", { name: "Start / Resume" }),
@@ -168,6 +155,20 @@ async function main() {
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.setDefaultTimeout(30_000);
+    // Keep the short-lived OIDC credential in Node, not page JavaScript or DOM.
+    await installWorkerToken();
+    await page.route("**/functions/v1/omega-memory**", async (route) => {
+      if (!activeWorkerToken) {
+        await route.continue();
+        return;
+      }
+      await route.continue({
+        headers: {
+          ...route.request().headers(),
+          authorization: `Bearer ${activeWorkerToken}`,
+        },
+      });
+    });
     page.on("pageerror", (error) => console.error("[OMEGA page error]", error.stack || error.message));
     page.on("crash", () => console.error("[OMEGA page crash] Chromium page crashed."));
     page.on("console", (message) => {
@@ -190,7 +191,7 @@ async function main() {
 
     while (Date.now() < deadline - 60_000) {
       if (Date.now() - lastOidcRefreshAt >= 180_000) {
-        await installWorkerToken(page);
+        await installWorkerToken();
         lastOidcRefreshAt = Date.now();
       }
       const status = await ui.status.innerText().catch(() => "status unavailable");
