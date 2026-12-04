@@ -157,7 +157,7 @@ async function main() {
     page.setDefaultTimeout(30_000);
     // Keep the short-lived OIDC credential in Node, not page JavaScript or DOM.
     await installWorkerToken();
-    await page.route("**/functions/v1/omega-memory**", async (route) => {
+    await page.route("**/api/omega-cloud**", async (route) => {
       if (!activeWorkerToken) {
         await route.continue();
         return;
