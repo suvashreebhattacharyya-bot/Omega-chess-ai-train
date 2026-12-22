@@ -15,7 +15,8 @@ let leaseWatchdogBusy = false;
 
 async function workerApiRequest(path, body) {
   const token = await getWorkerToken();
-  const response = await fetch(`${SITE.replace(/\\/$/, "")}/api/omega-cloud${path}`, {
+  const siteRoot = SITE.endsWith("/") ? SITE.slice(0, -1) : SITE;
+  const response = await fetch(`${siteRoot}/api/omega-cloud${path}`, {
     method: body ? "POST" : "GET",
     headers: { Authorization: "Bearer " + token, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
