@@ -214,6 +214,7 @@ async function main() {
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
 
+  let leaseWatchdog = null;
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     page.setDefaultTimeout(30_000);
@@ -242,7 +243,7 @@ async function main() {
     });
     // Keep the 90-second cloud lease alive from Node, independently of the
     // browser event loop. A frozen page must not silently orphan its worker.
-    const leaseWatchdog = setInterval(() => void maintainWorkerLease(), 20_000);
+    leaseWatchdog = setInterval(() => void maintainWorkerLease(), 20_000);
     page.on("pageerror", (error) => console.error("[OMEGA page error]", error.stack || error.message));
     page.on("crash", () => console.error("[OMEGA page crash] Chromium page crashed."));
     page.on("console", (message) => {
@@ -369,7 +370,7 @@ ${status}`;
     }
     console.log(`[OMEGA] Session finished. Training was ${started ? "started/resumed" : "not started"}; ${recoveries} recovery action(s) were attempted. The next scheduled run resumes from the central match counter.`);
   } finally {
-    clearInterval(leaseWatchdog);
+    if (leaseWatchdog) clearInterval(leaseWatchdog);
     await browser.close();
   }
 }
