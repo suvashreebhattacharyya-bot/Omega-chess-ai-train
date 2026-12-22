@@ -10,6 +10,67 @@ if (!OIDC_REQUEST_URL || !OIDC_REQUEST_TOKEN) throw new Error("GitHub Actions OI
 let cachedOidcToken = null;
 let cachedOidcExpiry = 0;
 let activeWorkerToken = null;
+let activeWorkerId = null;
+let leaseWatchdogBusy = false;
+
+async function workerApiRequest(path, body) {
+  const token = await getWorkerToken();
+  const response = await fetch(`${SITE.replace(/\\/$/, "")}/api/omega-cloud${path}`, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: "Bearer " + token, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    cache: "no-store",
+  });
+  const raw = await response.text();
+  let data;
+  try { data = JSON.parse(raw); } catch { throw new Error(`OMEGA lease API returned invalid JSON (${response.status}).`); }
+  if (!response.ok) throw new Error(data.error || `OMEGA lease API failed (${response.status}).`);
+  return data;
+}
+
+async function maintainWorkerLease() {
+  if (!activeWorkerId || leaseWatchdogBusy) return;
+  leaseWatchdogBusy = true;
+  try {
+    const snapshot = await workerApiRequest("?scope=worker");
+    const worker = snapshot.worker;
+    if (!worker || worker.worker_id !== activeWorkerId) {
+      activeWorkerId = null;
+      return;
+    }
+    if (worker.status !== "running") {
+      activeWorkerId = null;
+      return;
+    }
+    const lastGame = Number.isSafeInteger(worker.last_game) ? worker.last_game : 0;
+    await workerApiRequest("", { action: "worker_heartbeat", worker_id: activeWorkerId, last_game: lastGame });
+  } catch (error) {
+    console.warn("[OMEGA] Independent Node lease heartbeat failed:", error instanceof Error ? error.message : String(error));
+  } finally {
+    leaseWatchdogBusy = false;
+  }
+}
+
+async function releaseWorkerLeaseForRecovery() {
+  const workerId = activeWorkerId;
+  if (!workerId) return;
+  try {
+    const snapshot = await workerApiRequest("?scope=worker");
+    const worker = snapshot.worker;
+    if (worker && worker.worker_id === workerId) {
+      const lastGame = Number.isSafeInteger(worker.last_game) ? worker.last_game : 0;
+      await workerApiRequest("", {
+        action: "worker_release", worker_id: workerId, status: "paused", last_game: lastGame,
+        error: "Browser watchdog recovery; resume from the last centrally committed game.",
+      });
+      console.warn(`[OMEGA] Released worker lease ${workerId} for safe browser recovery at game ${lastGame}.`);
+    }
+  } catch (error) {
+    console.warn("[OMEGA] Could not release the lease before browser recovery; it will expire automatically:", error instanceof Error ? error.message : String(error));
+  } finally {
+    activeWorkerId = null;
+  }
+}
 
 async function getWorkerToken() {
   if (cachedOidcToken && cachedOidcExpiry > Date.now() + 60_000) return cachedOidcToken;
@@ -158,17 +219,29 @@ async function main() {
     // Keep the short-lived OIDC credential in Node, not page JavaScript or DOM.
     await installWorkerToken();
     await page.route("**/api/omega-cloud**", async (route) => {
+      const request = route.request();
+      if (request.method() === "POST") {
+        try {
+          const body = JSON.parse(request.postData() || "{}");
+          if (body.action === "worker_claim" && typeof body.worker_id === "string") activeWorkerId = body.worker_id;
+        } catch {
+          // Non-JSON API requests are passed through; the server validates them.
+        }
+      }
       if (!activeWorkerToken) {
         await route.continue();
         return;
       }
       await route.continue({
         headers: {
-          ...route.request().headers(),
+          ...request.headers(),
           authorization: `Bearer ${activeWorkerToken}`,
         },
       });
     });
+    // Keep the 90-second cloud lease alive from Node, independently of the
+    // browser event loop. A frozen page must not silently orphan its worker.
+    const leaseWatchdog = setInterval(() => void maintainWorkerLease(), 20_000);
     page.on("pageerror", (error) => console.error("[OMEGA page error]", error.stack || error.message));
     page.on("crash", () => console.error("[OMEGA page crash] Chromium page crashed."));
     page.on("console", (message) => {
@@ -219,8 +292,9 @@ ${status}`;
         recoveries += 1;
         console.error(`[OMEGA] No training progress/status change for ${Math.round(STALL_TIMEOUT_MS / 60_000)} minutes. Recycling the browser worker; central saved matches will be resumed. Recovery ${recoveries}.`);
         await captureRecoveryScreenshot(page, recoveries);
-        // Reloading terminates crashed/hung browser workers. The server lease
-        // expires automatically if the page cannot release it cleanly.
+        // The Node watchdog owns the lease independently, so explicitly release
+        // it before reloading; the next page can claim the same central run.
+        await releaseWorkerLeaseForRecovery();
         try {
           ui = await waitForArena(page, false);
           const resumed = await waitForLeaseAndResume(ui, page, deadline);
@@ -265,6 +339,7 @@ ${status}`;
         recoveries += 1;
         console.warn(`[OMEGA] Arena controls have not recovered for ${Math.round(STALL_TIMEOUT_MS / 60_000)} minutes. Reloading to refresh cloud/lease state. Recovery ${recoveries}.`);
         await captureRecoveryScreenshot(page, recoveries);
+        await releaseWorkerLeaseForRecovery();
         try {
           ui = await waitForArena(page, false);
           const resumed = await waitForLeaseAndResume(ui, page, deadline);
@@ -293,6 +368,7 @@ ${status}`;
     }
     console.log(`[OMEGA] Session finished. Training was ${started ? "started/resumed" : "not started"}; ${recoveries} recovery action(s) were attempted. The next scheduled run resumes from the central match counter.`);
   } finally {
+    clearInterval(leaseWatchdog);
     await browser.close();
   }
 }
